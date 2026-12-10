@@ -1,23 +1,33 @@
 # FinTrack
 
-A personal finance tracker that connects to real bank accounts through Plaid, pulls transactions, and breaks down spending by category.
+A personal finance tracker. Users create an account, connect their bank through Plaid, and see where their money actually goes, month by month.
 
-**Stack:** React (Vite) · Node.js / Express · Plaid API
+**Stack:** React (Vite) · Node.js / Express · MongoDB (Mongoose) · Plaid API · JWT auth
+
+## Features
+
+- **Accounts:** sign up and log in. Passwords are hashed with bcrypt; sessions use signed JWTs.
+- **Bank connection:** Plaid Link, with the token exchange done server-side.
+- **Incremental sync:** `/transactions/sync` with a cursor saved per user, so each sync fetches only what changed.
+- **Persistence:** transactions are stored in MongoDB, so data survives restarts and the dashboard loads without calling Plaid.
+- **Real spending:** transfers between your own accounts and credit card payments are excluded from totals.
+- **Monthly view:** spent, income, net, and a spending-by-category breakdown for any month.
 
 ## How it works
 
-1. The React app asks the server for a short-lived `link_token`.
-2. The user opens Plaid Link and logs into their bank. Plaid returns a one-time `public_token`.
-3. The server exchanges the `public_token` for a permanent `access_token`. The access token is kept server-side and never sent to the browser.
-4. The server calls `/transactions/sync` using a cursor, so later syncs fetch only what changed.
+1. The user logs in. The server returns a JWT, which the browser sends with every request.
+2. The React app asks the server for a short-lived `link_token` for that user.
+3. The user logs into their bank in Plaid Link. Plaid returns a one-time `public_token`.
+4. The server exchanges the `public_token` for a permanent `access_token` and stores it on the user's record. It is never sent to the browser.
+5. On sync, the server calls `/transactions/sync` with the user's saved cursor, upserts new and changed transactions into MongoDB, deletes removed ones, and saves the new cursor.
 
 ## Run locally
 
-1. Create a free account at https://dashboard.plaid.com and copy your sandbox keys.
+1. Get Plaid sandbox keys at https://dashboard.plaid.com and a free MongoDB Atlas cluster at https://www.mongodb.com/atlas.
 2. Start the server:
    ```bash
    cd server
-   cp .env.example .env   # paste your keys into .env
+   cp .env.example .env   # fill in Plaid keys, MONGODB_URI, JWT_SECRET
    npm install
    npm run dev
    ```
@@ -27,12 +37,13 @@ A personal finance tracker that connects to real bank accounts through Plaid, pu
    npm install
    npm run dev
    ```
-4. Open http://localhost:5173, click **Connect a bank**, pick any bank, and log in with the sandbox credentials `user_good` / `pass_good`.
+4. Open http://localhost:5173, sign up, click **Connect a bank**, and log in with the sandbox credentials `user_good` / `pass_good`.
 
 ## Roadmap
 
 - [x] Plaid Link and transaction sync
-- [ ] MongoDB persistence and user accounts
+- [x] MongoDB persistence and user accounts
+- [x] Exclude transfers and credit card payments from spending
 - [ ] Monthly trend charts and budget limits
 - [ ] AI spending insights
 - [ ] Deploy (Vercel + Render)
