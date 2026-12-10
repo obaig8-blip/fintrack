@@ -1,4 +1,7 @@
 import 'dotenv/config';
+import path from 'node:path';
+import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import express from 'express';
 import cors from 'cors';
 import bcrypt from 'bcryptjs';
@@ -10,8 +13,13 @@ import User from './models/User.js';
 import Transaction from './models/Transaction.js';
 
 const app = express();
-app.use(cors());
+// In production the React app is served by this same server (same origin),
+// so CORS is only needed for local development (Vite on port 5173).
+if (process.env.NODE_ENV !== 'production') app.use(cors());
 app.use(express.json());
+
+// Health check for the hosting platform
+app.get('/api/health', (req, res) => res.json({ ok: true }));
 
 // --- Plaid client -----------------------------------------------------------
 // Secrets live ONLY on the server (.env). The browser never sees them.
@@ -236,12 +244,33 @@ function round(n) {
   return Math.round(n * 100) / 100;
 }
 
+// --- Serve the built React app (production) ----------------------------------
+// After `npm run build` in /client, the site lives in client/dist.
+// Any non-API route returns index.html so React handles the page.
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const clientDist = path.join(__dirname, '..', 'client', 'dist');
+if (fs.existsSync(clientDist)) {
+  app.use(express.static(clientDist));
+  app.get(/^\/(?!api\/).*/, (req, res) => res.sendFile(path.join(clientDist, 'index.html')));
+}
+
+// Unknown API routes get a JSON 404 instead of HTML
+app.use('/api', (req, res) => res.status(404).json({ error: 'Not found' }));
+
 // Central error handler: log the real error, send a clean message back
 app.use((err, req, res, next) => {
   const plaidError = err.response?.data;
   console.error(plaidError || err);
   res.status(500).json({ error: plaidError?.error_message || 'Server error' });
 });
+
+// Fail fast with a clear message if a required setting is missing
+const required = ['PLAID_CLIENT_ID', 'PLAID_SECRET', 'MONGODB_URI', 'JWT_SECRET'];
+const missing = required.filter((k) => !process.env[k]);
+if (missing.length) {
+  console.error(`Missing required environment variables: ${missing.join(', ')}`);
+  process.exit(1);
+}
 
 const PORT = process.env.PORT || 8000;
 connectDB()

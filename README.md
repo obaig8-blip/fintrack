@@ -39,6 +39,14 @@ A personal finance tracker. Users create an account, connect their bank through 
    ```
 4. Open http://localhost:5173, sign up, click **Connect a bank**, and log in with the sandbox credentials `user_good` / `pass_good`.
 
+## Deploy (Render)
+
+The app deploys as one Render web service: Express serves the API and the built React app from the same URL.
+
+1. In Render, choose **New → Blueprint** and select this repo. `render.yaml` configures the service.
+2. Enter `PLAID_CLIENT_ID`, `PLAID_SECRET`, and `MONGODB_URI` when prompted. `JWT_SECRET` is generated automatically.
+3. In MongoDB Atlas → Network Access, allow Render to connect (Render's free tier has no fixed IP).
+
 ## Roadmap
 
 - [x] Plaid Link and transaction sync
@@ -46,4 +54,4 @@ A personal finance tracker. Users create an account, connect their bank through 
 - [x] Exclude transfers and credit card payments from spending
 - [ ] Monthly trend charts and budget limits
 - [ ] AI spending insights
-- [ ] Deploy (Vercel + Render)
+- [x] Deploy (Render)

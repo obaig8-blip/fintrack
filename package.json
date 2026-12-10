@@ -1,0 +1,13 @@
+{
+  "name": "fintrack",
+  "version": "0.3.0",
+  "private": true,
+  "description": "Personal finance tracker: Plaid + MongoDB + React + Express",
+  "scripts": {
+    "build": "npm --prefix client install --include=dev && npm --prefix client run build && npm --prefix server install",
+    "start": "npm --prefix server start"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
