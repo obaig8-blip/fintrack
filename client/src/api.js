@@ -17,14 +17,24 @@ export async function api(path, { method = 'GET', body } = {}) {
   const token = getToken();
   if (token) headers.Authorization = `Bearer ${token}`;
 
-  const res = await fetch(`/api${path}`, {
-    method,
-    headers,
-    body: body ? JSON.stringify(body) : undefined,
-  });
+  let res;
+  try {
+    res = await fetch(`/api${path}`, {
+      method,
+      headers,
+      body: body ? JSON.stringify(body) : undefined,
+    });
+  } catch {
+    throw new Error("Can't reach the FinTrack server. Is it running? (cd server && npm run dev)");
+  }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    const err = new Error(data.error || 'Something went wrong');
+    // Our server always answers errors with JSON. No JSON means the request never
+    // reached it (usually the server isn't running, or it crashed on startup).
+    const fallback = res.status >= 500
+      ? "Can't reach the FinTrack server. Check the server terminal: is it running, and did it connect to MongoDB?"
+      : 'Something went wrong';
+    const err = new Error(data.error || fallback);
     err.status = res.status;
     throw err;
   }

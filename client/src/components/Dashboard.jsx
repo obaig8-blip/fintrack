@@ -1,18 +1,23 @@
 import { useCallback, useEffect, useState } from 'react';
 import { usePlaidLink } from 'react-plaid-link';
 import { api } from '../api.js';
+import TrendChart from './TrendChart.jsx';
 
 export default function Dashboard({ user, onLogout, onBankLinked }) {
   const [linkToken, setLinkToken] = useState(null);
   const [summary, setSummary] = useState(null);
   const [transactions, setTransactions] = useState([]);
+  const [trends, setTrends] = useState([]);
   const [month, setMonth] = useState('');
   const [status, setStatus] = useState('');
+  const [editing, setEditing] = useState(null); // category whose budget is being edited
+  const [draft, setDraft] = useState('');
 
-  // Load the summary + transactions for a month from OUR database (no Plaid call)
+  // Load the summary, transactions and trend for a month from OUR database (no Plaid call)
   const load = useCallback(async (m) => {
-    const s = await api(`/summary${m ? `?month=${m}` : ''}`);
+    const [s, tr] = await Promise.all([api(`/summary${m ? `?month=${m}` : ''}`), api('/trends')]);
     setSummary(s);
+    setTrends(tr.months);
     setMonth(s.month || '');
     if (s.month) {
       const t = await api(`/transactions?month=${s.month}`);
@@ -39,11 +44,13 @@ export default function Dashboard({ user, onLogout, onBankLinked }) {
   }
 
   useEffect(() => {
-    api('/link-token', { method: 'POST' })
-      .then((d) => setLinkToken(d.link_token))
-      .catch((err) => setStatus(err.message));
+    if (!user.isDemo) {
+      api('/link-token', { method: 'POST' })
+        .then((d) => setLinkToken(d.link_token))
+        .catch((err) => setStatus(err.message));
+    }
     if (user.bankLinked) load().catch((err) => setStatus(err.message));
-  }, [user.bankLinked, load]);
+  }, [user.bankLinked, user.isDemo, load]);
 
   const { open, ready } = usePlaidLink({
     token: linkToken,
@@ -55,20 +62,47 @@ export default function Dashboard({ user, onLogout, onBankLinked }) {
     },
   });
 
+  async function saveBudget(category, limit) {
+    try {
+      const { budgets } = await api('/budgets', { method: 'PUT', body: { category, limit } });
+      setSummary((s) => ({ ...s, budgets }));
+      setEditing(null);
+    } catch (err) {
+      setStatus(err.message);
+    }
+  }
+
+  // One row per category that has spending this month or a budget set
+  const budgets = summary?.budgets || {};
+  const spentBy = Object.fromEntries((summary?.byCategory || []).map((c) => [c.category, c.total]));
+  const rows = [...new Set([...Object.keys(spentBy), ...Object.keys(budgets)])]
+    .map((category) => ({ category, total: spentBy[category] || 0, limit: budgets[category] }))
+    .sort((a, b) => b.total - a.total);
+  const maxSpent = Math.max(...rows.map((r) => r.total), 1);
+  const overBudget = rows.filter((r) => r.limit && r.total > r.limit);
+
   return (
     <main>
       <header className="topbar">
         <h1>FinTrack</h1>
         <div className="user">
-          <span className="muted">{user.email}</span>
+          <span className="muted">{user.isDemo ? 'Demo account' : user.email}</span>
           <button className="secondary" onClick={onLogout}>Log out</button>
         </div>
       </header>
 
+      {user.isDemo && (
+        <p className="banner">
+          You're viewing a demo with Plaid sandbox data. Sign up to connect your own bank.
+        </p>
+      )}
+
       <div className="actions">
-        <button onClick={() => open()} disabled={!ready}>
-          {user.bankLinked ? 'Reconnect bank' : 'Connect a bank'}
-        </button>
+        {!user.isDemo && (
+          <button onClick={() => open()} disabled={!ready}>
+            {user.bankLinked ? 'Reconnect bank' : 'Connect a bank'}
+          </button>
+        )}
         <button onClick={sync} disabled={!user.bankLinked}>Sync</button>
         {summary?.months?.length > 0 && (
           <select value={month} onChange={(e) => load(e.target.value)}>
@@ -92,24 +126,80 @@ export default function Dashboard({ user, onLogout, onBankLinked }) {
             <Stat label="Net" value={summary.net} tone={summary.net >= 0 ? 'in' : 'out'} />
           </section>
 
+          {trends.length > 1 && (
+            <section>
+              <h2>Last {trends.length} months</h2>
+              <TrendChart months={trends} />
+            </section>
+          )}
+
           <section>
-            <h2>Spending by category · {formatMonth(summary.month)}</h2>
-            <p className="muted small">Transfers between your own accounts and credit card payments are not counted.</p>
-            {summary.byCategory.length === 0 ? (
+            <h2>Spending and budgets · {formatMonth(summary.month)}</h2>
+            <p className="muted small">
+              Transfers between your own accounts and credit card payments are not counted.
+              {overBudget.length > 0 && (
+                <strong className="out">
+                  {' '}Over budget in {overBudget.length} {overBudget.length === 1 ? 'category' : 'categories'}.
+                </strong>
+              )}
+            </p>
+            {rows.length === 0 ? (
               <p className="muted">No spending this month.</p>
             ) : (
               <ul className="categories">
-                {summary.byCategory.map(({ category, total }) => (
-                  <li key={category}>
-                    <div className="cat-row">
-                      <span>{prettify(category)}</span>
-                      <strong>${total.toFixed(2)}</strong>
-                    </div>
-                    <div className="bar">
-                      <div style={{ width: `${(total / summary.byCategory[0].total) * 100}%` }} />
-                    </div>
-                  </li>
-                ))}
+                {rows.map(({ category, total, limit }) => {
+                  const over = limit && total > limit;
+                  const width = limit ? Math.min(total / limit, 1) * 100 : (total / maxSpent) * 100;
+                  return (
+                    <li key={category}>
+                      <div className="cat-row">
+                        <span>{prettify(category)}</span>
+                        <span>
+                          <strong className={over ? 'out' : ''}>${total.toFixed(2)}</strong>
+                          {limit ? <span className="muted"> of ${limit.toFixed(2)}</span> : null}
+                          <button
+                            className="link small-btn"
+                            onClick={() => {
+                              setEditing(category);
+                              setDraft(limit ? String(limit) : '');
+                            }}
+                          >
+                            {limit ? 'Edit' : 'Set budget'}
+                          </button>
+                        </span>
+                      </div>
+                      <div className="bar">
+                        <div className={over ? 'over' : limit ? 'budgeted' : ''} style={{ width: `${width}%` }} />
+                      </div>
+                      {editing === category && (
+                        <form
+                          className="budget-form"
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            saveBudget(category, draft === '' ? null : Number(draft));
+                          }}
+                        >
+                          <span className="muted small">Monthly limit $</span>
+                          <input
+                            type="number"
+                            min="1"
+                            step="1"
+                            value={draft}
+                            onChange={(e) => setDraft(e.target.value)}
+                            autoFocus
+                          />
+                          <button type="submit">Save</button>
+                          {limit ? (
+                            <button type="button" className="secondary" onClick={() => saveBudget(category, null)}>
+                              Remove
+                            </button>
+                          ) : null}
+                          <button type="button" className="link" onClick={() => setEditing(null)}>Cancel</button>
+                        </form>
+                      )}
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </section>

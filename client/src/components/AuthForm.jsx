@@ -23,6 +23,20 @@ export default function AuthForm({ onLoggedIn }) {
     }
   }
 
+  async function tryDemo() {
+    setError('');
+    setBusy(true);
+    try {
+      const data = await api('/auth/demo', { method: 'POST' });
+      setToken(data.token);
+      onLoggedIn({ email: data.email, bankLinked: true, isDemo: true });
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <main className="auth">
       <h1>FinTrack</h1>
@@ -54,6 +68,12 @@ export default function AuthForm({ onLoggedIn }) {
           </button>
         </p>
       </form>
+      <div className="demo">
+        <p className="muted small">Just looking around?</p>
+        <button type="button" className="secondary" onClick={tryDemo} disabled={busy}>
+          Try the demo (no sign-up)
+        </button>
+      </div>
     </main>
   );
 }

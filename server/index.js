@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import crypto from 'node:crypto';
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -89,7 +90,47 @@ app.get('/api/me', requireAuth, async (req, res, next) => {
   try {
     const user = await User.findById(req.userId);
     if (!user) return res.status(401).json({ error: 'Account not found' });
-    res.json({ email: user.email, bankLinked: !!user.plaidAccessToken });
+    res.json({ email: user.email, bankLinked: !!user.plaidAccessToken, isDemo: user.isDemo });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// "Try the demo": logs anyone into a shared sandbox account that already has a
+// test bank connected, so a visitor (or a recruiter) can see the app in seconds
+// without creating an account or going through Plaid Link. Sandbox only.
+const DEMO_EMAIL = 'demo@fintrack.app';
+const DEMO_BUDGETS = { FOOD_AND_DRINK: 400, GENERAL_MERCHANDISE: 250, ENTERTAINMENT: 150, TRANSPORTATION: 120 };
+
+app.post('/api/auth/demo', async (req, res, next) => {
+  try {
+    if ((process.env.PLAID_ENV || 'sandbox') !== 'sandbox') {
+      return res.status(404).json({ error: 'The demo is only available in sandbox mode' });
+    }
+
+    let user = await User.findOne({ email: DEMO_EMAIL });
+    if (!user) {
+      // Random password nobody knows: the demo account can only be entered through this route
+      const passwordHash = await bcrypt.hash(crypto.randomBytes(32).toString('hex'), 12);
+      user = await User.create({ email: DEMO_EMAIL, passwordHash, isDemo: true, budgets: DEMO_BUDGETS });
+    }
+
+    if (!user.plaidAccessToken) {
+      // Sandbox shortcut: create a public_token for a test bank without opening Plaid Link,
+      // then do the same server-side exchange a real user goes through.
+      const { data: created } = await plaid.sandboxPublicTokenCreate({
+        institution_id: 'ins_109508', // Plaid's sandbox "First Platypus Bank"
+        initial_products: [Products.Transactions],
+      });
+      const { data } = await plaid.itemPublicTokenExchange({ public_token: created.public_token });
+      user.plaidAccessToken = data.access_token;
+      user.plaidCursor = null;
+      await user.save();
+      // Sandbox transactions can take a few seconds to be ready; the Sync button fetches them later.
+      await syncUser(user).catch((err) => console.warn('Demo first sync:', err.response?.data?.error_code || err.message));
+    }
+
+    res.json({ token: makeToken(user), email: user.email, bankLinked: true, isDemo: true });
   } catch (err) {
     next(err);
   }
@@ -130,55 +171,57 @@ app.post('/api/exchange', requireAuth, async (req, res, next) => {
 });
 
 // 3) Pull only what changed since this user's last cursor, and save it to MongoDB.
+async function syncUser(user) {
+  let cursor = user.plaidCursor;
+  let hasMore = true;
+  let added = 0, modified = 0, removed = 0;
+
+  while (hasMore) {
+    const { data } = await plaid.transactionsSync({
+      access_token: user.plaidAccessToken,
+      cursor: cursor ?? undefined,
+    });
+
+    // Insert new transactions and update changed ones (upsert = update or insert)
+    const upserts = [...data.added, ...data.modified].map((t) => ({
+      updateOne: {
+        filter: { userId: user._id, plaidId: t.transaction_id },
+        update: {
+          $set: {
+            date: t.date,
+            name: t.merchant_name || t.name,
+            amount: t.amount,
+            category: t.personal_finance_category?.primary || 'OTHER',
+            detailedCategory: t.personal_finance_category?.detailed || '',
+            pending: t.pending,
+          },
+        },
+        upsert: true,
+      },
+    }));
+    if (upserts.length) await Transaction.bulkWrite(upserts);
+
+    const removedIds = data.removed.map((t) => t.transaction_id);
+    if (removedIds.length) await Transaction.deleteMany({ userId: user._id, plaidId: { $in: removedIds } });
+
+    added += data.added.length;
+    modified += data.modified.length;
+    removed += removedIds.length;
+    cursor = data.next_cursor;
+    hasMore = data.has_more;
+  }
+
+  // Save the cursor so the next sync only fetches what changed after this point
+  user.plaidCursor = cursor;
+  await user.save();
+  return { added, modified, removed };
+}
+
 app.post('/api/transactions/sync', requireAuth, async (req, res, next) => {
   try {
     const user = await User.findById(req.userId);
     if (!user?.plaidAccessToken) return res.status(400).json({ error: 'No bank linked yet' });
-
-    let cursor = user.plaidCursor;
-    let hasMore = true;
-    let added = 0, modified = 0, removed = 0;
-
-    while (hasMore) {
-      const { data } = await plaid.transactionsSync({
-        access_token: user.plaidAccessToken,
-        cursor: cursor ?? undefined,
-      });
-
-      // Insert new transactions and update changed ones (upsert = update or insert)
-      const upserts = [...data.added, ...data.modified].map((t) => ({
-        updateOne: {
-          filter: { userId: user._id, plaidId: t.transaction_id },
-          update: {
-            $set: {
-              date: t.date,
-              name: t.merchant_name || t.name,
-              amount: t.amount,
-              category: t.personal_finance_category?.primary || 'OTHER',
-              detailedCategory: t.personal_finance_category?.detailed || '',
-              pending: t.pending,
-            },
-          },
-          upsert: true,
-        },
-      }));
-      if (upserts.length) await Transaction.bulkWrite(upserts);
-
-      const removedIds = data.removed.map((t) => t.transaction_id);
-      if (removedIds.length) await Transaction.deleteMany({ userId: user._id, plaidId: { $in: removedIds } });
-
-      added += data.added.length;
-      modified += data.modified.length;
-      removed += removedIds.length;
-      cursor = data.next_cursor;
-      hasMore = data.has_more;
-    }
-
-    // Save the cursor so the next sync only fetches what changed after this point
-    user.plaidCursor = cursor;
-    await user.save();
-
-    res.json({ added, modified, removed });
+    res.json(await syncUser(user));
   } catch (err) {
     next(err);
   }
@@ -208,7 +251,10 @@ app.get('/api/transactions', requireAuth, async (req, res, next) => {
 // Monthly summary: real spending by category, income, and the list of months available
 app.get('/api/summary', requireAuth, async (req, res, next) => {
   try {
-    const all = await Transaction.find({ userId: req.userId }).lean();
+    const [all, user] = await Promise.all([
+      Transaction.find({ userId: req.userId }).lean(),
+      User.findById(req.userId),
+    ]);
     const months = [...new Set(all.map((t) => t.date.slice(0, 7)))].sort().reverse();
     const month = req.query.month || months[0];
     const inMonth = all.filter((t) => t.date.startsWith(month) && isRealSpendingOrIncome(t));
@@ -234,7 +280,52 @@ app.get('/api/summary', requireAuth, async (req, res, next) => {
       byCategory: Object.entries(byCategory)
         .map(([category, total]) => ({ category, total: round(total) }))
         .sort((a, b) => b.total - a.total),
+      budgets: Object.fromEntries(user?.budgets || []),
     });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Spent vs. income for the last 6 months that have data (for the trend chart)
+app.get('/api/trends', requireAuth, async (req, res, next) => {
+  try {
+    const all = await Transaction.find({ userId: req.userId }).lean();
+    const totals = {};
+    for (const t of all) {
+      if (!isRealSpendingOrIncome(t)) continue;
+      const m = t.date.slice(0, 7);
+      totals[m] ??= { spent: 0, income: 0 };
+      if (t.amount > 0) totals[m].spent += t.amount;
+      else totals[m].income += -t.amount;
+    }
+    const months = Object.keys(totals).sort().slice(-6);
+    res.json({
+      months: months.map((m) => ({ month: m, spent: round(totals[m].spent), income: round(totals[m].income) })),
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Set or clear a monthly budget for one category: { category, limit } (limit null clears it)
+app.put('/api/budgets', requireAuth, async (req, res, next) => {
+  try {
+    const { category, limit } = req.body;
+    if (!/^[A-Z_]{2,60}$/.test(category || '')) return res.status(400).json({ error: 'Invalid category' });
+
+    const user = await User.findById(req.userId);
+    if (limit === null || limit === '' || limit === undefined) {
+      user.budgets.delete(category);
+    } else {
+      const value = Number(limit);
+      if (!Number.isFinite(value) || value <= 0 || value > 1_000_000) {
+        return res.status(400).json({ error: 'Budget must be a positive number' });
+      }
+      user.budgets.set(category, round(value));
+    }
+    await user.save();
+    res.json({ budgets: Object.fromEntries(user.budgets) });
   } catch (err) {
     next(err);
   }
