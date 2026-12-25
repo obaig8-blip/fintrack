@@ -49,3 +49,27 @@ tr.excluded .out, tr.excluded .in { color: #9ca3af; }
 @media (max-width: 600px) {
   .stats { grid-template-columns: 1fr; }
 }
+
+/* Demo */
+.demo { margin-top: 18px; text-align: center; }
+.demo .small { margin-bottom: 8px; }
+.banner { background: #ecfdf5; border: 1px solid #a7f3d0; color: #065f46; padding: 10px 14px; border-radius: 8px; }
+
+/* Trend chart */
+.chart { background: #fff; padding: 14px 16px; border-radius: 10px; }
+.chart svg { width: 100%; height: auto; display: block; }
+.legend { display: flex; gap: 16px; margin-bottom: 6px; }
+.swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; vertical-align: middle; }
+.out-bg, .out-fill { background: #dc2626; fill: #dc2626; }
+.in-bg, .in-fill { background: #16a34a; fill: #16a34a; }
+.axis { stroke: #e5e7eb; }
+.tick { font-size: 12px; fill: #666; }
+
+/* Budgets */
+.small-btn { margin-left: 10px; font-size: 0.85rem; }
+.bar div.budgeted { background: #0f766e; }
+.bar div.over { background: #dc2626; }
+.budget-form { display: flex; gap: 8px; align-items: center; margin-top: 10px; flex-wrap: wrap; }
+.budget-form input { width: 110px; padding: 7px 10px; }
+.budget-form button { padding: 7px 12px; }
+.budget-form .small { margin: 0; }
