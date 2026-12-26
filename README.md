@@ -4,7 +4,7 @@ A personal finance tracker. Users create an account, connect their bank through 
 
 **Stack:** React (Vite) · Node.js / Express · MongoDB (Mongoose) · Plaid API · JWT auth
 
-**Live demo:** _add your Render URL here_. Click **Try the demo** to look around without signing up.
+**Live demo:** https://fintrack-qt40.onrender.com Click **Try the demo** to look around without signing up.
 
 ## Features
 
